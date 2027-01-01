@@ -1,0 +1,82 @@
+name: archrelay
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: probe
+        run: |
+          set +e
+          mkdir -p out
+          UA='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+          echo "ip: $(curl -s -m 10 https://api.ipify.org)" > out/ip.txt
+          date -u > out/date.txt
+          curl -s -m 30 -A "$UA" -o out/cc_collinfo.json -w '%{http_code}' https://index.commoncrawl.org/collinfo.json > out/cc_collinfo.code
+          cat > out/hosts.txt <<'H'
+tyqa.ma
+www.tyqa.ma
+driver.tyqa.ma
+www.driver.tyqa.ma
+merchants.tyqa.ma
+www.merchants.tyqa.ma
+driver.2bb2.io
+www.driver.2bb2.io
+merchants.2bb2.io
+www.merchants.2bb2.io
+pnl.2bb2.io
+www.pnl.2bb2.io
+legal.2bb2.io
+reports.ardkon.com
+www.reports.ardkon.com
+2bb2.ardkon.com
+www.2bb2.ardkon.com
+droneaid.ardkon.com
+www.droneaid.ardkon.com
+H
+          cat > out/domains.txt <<'D'
+tyqa.ma
+2bb2.io
+ardkon.com
+D
+          while read h; do
+            [ -z "$h" ] && continue
+            curl -s -m 40 -A "$UA" -o "out/wb_cdx_$h.json" -w '%{http_code}' "https://web.archive.org/cdx/search/cdx?url=$h/*&output=json&limit=500" > "out/wb_cdx_$h.code"
+            sleep 1.2
+          done < out/hosts.txt
+          python3 - <<'PY'
+import json,urllib.request,urllib.parse,time
+UA={'User-Agent':'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0 Safari/537.36'}
+try:
+    d=json.load(open('out/cc_collinfo.json'))
+except Exception as e:
+    print('collinfo fail',e); d=[]
+ids=[c['id'] for c in d[:3]] if d else []
+open('out/cc_ids.txt','w').write(','.join(ids))
+hosts=[x.strip() for x in open('out/hosts.txt') if x.strip()]
+domains=[x.strip() for x in open('out/domains.txt') if x.strip()]
+targets=[('h_'+h,h+'/*') for h in hosts]+[('d_'+dm,'*.'+dm+'/*') for dm in domains]
+for cid in ids:
+    for tag,pat in targets:
+        u=f"https://index.commoncrawl.org/{cid}-index?url={urllib.parse.quote(pat,safe='*')}&output=json&limit=300"
+        try:
+            r=urllib.request.urlopen(urllib.request.Request(u,headers=UA),timeout=30).read()
+            code='200'
+        except Exception as e:
+            r=str(e).encode(); code='ERR:'+str(e)[:80]
+        fn=f"out/cc_{cid}_{tag}.json"
+        open(fn,'wb').write(r); open(fn+'.code','w').write(code)
+        time.sleep(0.4)
+PY
+      - name: commit
+        run: |
+          git config user.email r59@example.com
+          git config user.name r59
+          git add out
+          git commit -m "probe $(date -u +%FT%TZ)" || true
+          git push
